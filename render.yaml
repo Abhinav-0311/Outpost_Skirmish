@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: outpost-skirmish
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: npm install --omit=dev
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: MAX_ROOMS
+        value: "40"
+      - key: MAX_CONN_PER_IP
+        value: "8"
+      - key: LOBBY_IDLE_MS
+        value: "900000"
+      - key: MAX_WS_MSG_PER_SEC
+        value: "50"

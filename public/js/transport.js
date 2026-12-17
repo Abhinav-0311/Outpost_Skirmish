@@ -9,6 +9,13 @@ const DEFAULT_ICE_SERVERS = [
 ];
 const TRYSTERO_NOSTR_URL = 'https://esm.sh/trystero@0.21.0/nostr';
 const TRYSTERO_MQTT_URL = 'https://esm.sh/trystero@0.21.0/mqtt';
+const HEALTHY_NOSTR_RELAYS = [
+  'wss://nostr.stakey.net',
+  'wss://nos.lol',
+  'wss://nostr.mom',
+  'wss://relay.primal.net',
+  'wss://yabu.me/v2',
+];
 
 function randomId(prefix = 'p') {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -104,6 +111,8 @@ export class P2PTransport {
     this.mode = 'p2p';
     this.appId = options.appId || 'outpost-skirmish-p2p-v1';
     this.joinRoomFn = options.joinRoomFn || null;
+    this.getRelaySocketsFn = null;
+    this.usingNostr = false;
     this.gameRoomClass = options.gameRoomClass || null;
     this.tickRate = options.tickRate || 30;
     this.snapshotRate = options.snapshotRate || 15;
@@ -139,15 +148,30 @@ export class P2PTransport {
       try {
         const mod = await import(TRYSTERO_NOSTR_URL);
         this.joinRoomFn = mod.joinRoom;
+        this.getRelaySocketsFn = mod.getRelaySockets || null;
+        this.usingNostr = true;
       } catch {
         const mod = await import(TRYSTERO_MQTT_URL);
         this.joinRoomFn = mod.joinRoom;
+        this.getRelaySocketsFn = mod.getRelaySockets || null;
+        this.usingNostr = false;
       }
     }
     if (!this.gameRoomClass) {
       const mod = await import('/server/GameRoom.js');
       this.gameRoomClass = mod.GameRoom;
     }
+  }
+
+  _buildRoomConfig() {
+    const cfg = {
+      appId: this.appId,
+      rtcConfig: { iceServers: DEFAULT_ICE_SERVERS },
+    };
+    if (this.usingNostr) {
+      cfg.relayUrls = HEALTHY_NOSTR_RELAYS;
+    }
+    return cfg;
   }
 
   connect() {
@@ -268,10 +292,7 @@ export class P2PTransport {
       { mode: msg.mode, mapId: msg.mapId, isPublic: false }
     );
 
-    const room = this.joinRoomFn(
-      { appId: this.appId, rtcConfig: { iceServers: DEFAULT_ICE_SERVERS } },
-      `room-${code}`
-    );
+    const room = this.joinRoomFn(this._buildRoomConfig(), `room-${code}`);
     this.trysteroRoom = room;
     const [sendPkt, onPkt] = room.makeAction('pkt');
     this.sendPkt = sendPkt;
@@ -393,10 +414,7 @@ export class P2PTransport {
     this.role = 'guest';
     const guestName = sanitizeName(msg.name);
 
-    const room = this.joinRoomFn(
-      { appId: this.appId, rtcConfig: { iceServers: DEFAULT_ICE_SERVERS } },
-      `room-${code}`
-    );
+    const room = this.joinRoomFn(this._buildRoomConfig(), `room-${code}`);
     this.trysteroRoom = room;
     const [sendPkt, onPkt] = room.makeAction('pkt');
     this.sendPkt = sendPkt;
@@ -417,14 +435,22 @@ export class P2PTransport {
     this.joinTimer = setTimeout(() => {
       if (joined) return;
       stopJoinTimers();
+      let openRelays = null;
+      if (typeof this.getRelaySocketsFn === 'function') {
+        try {
+          const sockets = Object.values(this.getRelaySocketsFn() || {});
+          openRelays = sockets.filter((s) => s && s.readyState === 1).length;
+        } catch {}
+      }
       this._cleanupRoom(false);
       this._emit('status', 'online');
-      this._emit('message', {
-        type: 'error',
-        message: sawPeer
-          ? `Found room ${code}, but direct P2P WebRTC was blocked by your network/NAT. Try same Wi-Fi or the WebSocket server.`
-          : `Room ${code} not found or host is offline (check code & internet).`,
-      });
+      const message =
+        openRelays === 0
+          ? 'Could not reach P2P signaling relays (check network/firewall).'
+          : sawPeer
+          ? `Found room ${code}, but direct P2P WebRTC was blocked by your network NAT/firewall.`
+          : `No host answered for room ${code} (check code, or host network blocked WebRTC).`;
+      this._emit('message', { type: 'error', message });
     }, this.joinTimeoutMs);
 
     const sendHello = (peerId) => {

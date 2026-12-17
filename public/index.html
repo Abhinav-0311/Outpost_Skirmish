@@ -2,8 +2,10 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="theme-color" content="#F4EFE6" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+  <meta name="color-scheme" content="light dark" />
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F4EFE6" />
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0B0B0C" />
   <title>Outpost Skirmish</title>
   <script>
     let appearance;
@@ -11,7 +13,9 @@
     const systemDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
     const isDark = appearance === 'dark' || (appearance !== 'light' && systemDark);
     document.documentElement.dataset.theme = isDark ? 'dark' : 'light';
-    document.querySelector('meta[name="theme-color"]').content = isDark ? '#0B0B0C' : '#F4EFE6';
+    document.querySelectorAll('meta[name="theme-color"]').forEach((m) => {
+      m.content = isDark ? '#0B0B0C' : '#F4EFE6';
+    });
   </script>
   <link rel="stylesheet" href="/styles.css" />
 </head>
@@ -33,7 +37,7 @@
           </span>
           <span>Outpost Skirmish</span>
         </a>
-        <span class="header-product">Desktop Playtest · Keyboard + Mouse</span>
+        <span class="header-product">Desktop &amp; Mobile · Crossplay</span>
 
         <div class="header-tools">
           <span id="connStatusPill" class="conn-pill conn-connecting" role="status" aria-live="polite">Connecting…</span>
@@ -74,7 +78,7 @@
                   <span>Callsign</span>
                   <div class="control">
                     <span class="origin-dot" aria-hidden="true"></span>
-                    <input id="inviteNameInput" type="text" maxlength="16" placeholder="Enter your callsign…" autocomplete="nickname" />
+                    <input id="inviteNameInput" type="text" maxlength="16" placeholder="Enter your callsign…" autocomplete="nickname" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="go" />
                   </div>
                 </label>
                 <button id="inviteJoinBtn" class="primary" type="button">
@@ -85,8 +89,8 @@
               </div>
               <div class="divider"></div>
               <div class="essential-actions">
-                <div><kbd>A</kbd><kbd>D</kbd><span>Move</span></div>
-                <div><kbd>Mouse</kbd><span>Aim &amp; Shoot</span></div>
+                <div><kbd>A</kbd><kbd>D</kbd><span>Move / L-Stick</span></div>
+                <div><kbd>Mouse</kbd><span>Aim &amp; Shoot / R-Stick</span></div>
                 <div><kbd>W</kbd>/<kbd>Space</kbd><span>Jetpack</span></div>
               </div>
             </div>
@@ -95,7 +99,7 @@
             <div id="standardLobbyView">
               <div class="panel-head">
                 <h1>Drop in &amp; fight</h1>
-                <p class="intro">Desktop keyboard + mouse playtest. Lead with Outpost Alpha &amp; Deathmatch or share an invite link.</p>
+                <p class="intro">Keyboard + mouse on desktop, dual-stick touch on mobile. Lead with Outpost Alpha &amp; Deathmatch.</p>
               </div>
 
               <div class="form-stack">
@@ -103,7 +107,7 @@
                   <span>Callsign</span>
                   <div class="control">
                     <span class="origin-dot" aria-hidden="true"></span>
-                    <input id="playerNameInput" type="text" maxlength="16" placeholder="Enter your callsign…" autocomplete="nickname" />
+                    <input id="playerNameInput" type="text" maxlength="16" placeholder="Enter your callsign…" autocomplete="nickname" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="done" />
                   </div>
                 </label>
 
@@ -150,7 +154,7 @@
                 <label class="field">
                   <span>Join with room code</span>
                   <div class="join-row">
-                    <input id="joinCodeInput" type="text" maxlength="6" placeholder="X7K9P" aria-label="Room Code" />
+                    <input id="joinCodeInput" type="text" maxlength="6" placeholder="X7K9P" aria-label="Room Code" autocapitalize="characters" autocorrect="off" spellcheck="false" enterkeyhint="go" />
                     <button id="joinRoomBtn" class="btn-secondary">Join</button>
                   </div>
                 </label>
@@ -187,12 +191,12 @@
         <section class="showcase-panel">
           <div class="showcase-hero">
             <div class="showcase-copy">
-              <span class="kicker">DESKTOP BROWSER PLAYTEST · KEYBOARD + MOUSE</span>
+              <span class="kicker">PLAYTEST · DESKTOP KEYBOARD &amp; MOBILE TOUCH</span>
               <h2>Six tactical modes, zero clutter.</h2>
-              <p>Jetpack through multi-tiered outposts with 360° mouse aim, frag grenades, and instant invite links. Recommended first match: Outpost Alpha · Deathmatch.</p>
+              <p>Jetpack through multi-tiered outposts with 360° mouse or dual-stick touch aim, frag grenades, and instant invite links. Recommended first match: Outpost Alpha · Deathmatch.</p>
               <div class="essential-actions inline-essentials">
-                <div><kbd>A</kbd><kbd>D</kbd><span>Move</span></div>
-                <div><kbd>Mouse</kbd> + <kbd>LMB</kbd><span>Aim &amp; Shoot</span></div>
+                <div><kbd>A</kbd><kbd>D</kbd><span>Move / L-Stick</span></div>
+                <div><kbd>Mouse</kbd><span>Aim &amp; Fire / R-Stick</span></div>
                 <div><kbd>W</kbd>/<kbd>Space</kbd><span>Jetpack</span></div>
               </div>
             </div>
@@ -282,13 +286,13 @@
             <div class="brief-block">
               <div class="block-head">
                 <h3>Controls</h3>
-                <span>Keyboard + Mouse</span>
+                <span>Desktop &amp; Touch</span>
               </div>
               <div class="controls-grid">
-                <div><kbd>A</kbd><kbd>D</kbd><span>Move</span></div>
+                <div><kbd>A</kbd><kbd>D</kbd><span>Move / L-Stick</span></div>
                 <div><kbd>W</kbd>/<kbd>Space</kbd><span>Jetpack</span></div>
                 <div><kbd>S</kbd><span>Drop bridge</span></div>
-                <div><kbd>LMB</kbd><span>Shoot</span></div>
+                <div><kbd>LMB</kbd><span>Shoot / R-Stick</span></div>
                 <div><kbd>RMB</kbd>/<kbd>G</kbd><span>Frag</span></div>
                 <div><kbd>Q</kbd>/<kbd>E</kbd><span>Switch</span></div>
                 <div><kbd>R</kbd><span>Reload</span></div>
@@ -411,6 +415,7 @@
           <span class="hud-label">SCORE</span>
           <strong id="hudMyScore">0</strong>
         </div>
+        <button id="touchToggleBtn" class="hud-btn" type="button" title="Toggle Touch Controls">PAD</button>
         <button id="muteBtn" class="hud-btn" title="Toggle Sound">SFX: ON</button>
         <button id="hudScoreboardBtn" class="hud-btn" title="Hold Tab">TAB</button>
         <button id="hudLeaveBtn" class="hud-btn hud-btn-danger">EXIT</button>
@@ -469,6 +474,30 @@
         </div>
       </div>
     </div>
+
+    <!-- DUAL-STICK TOUCH CONTROLS (AUTO-ACTIVE ON TOUCH DEVICES) -->
+    <div id="touchControls" class="touch-controls" aria-hidden="true">
+      <div id="touchMovePad" class="touch-stick touch-stick-move">
+        <span class="touch-stick-label">MOVE / JET</span>
+        <div id="touchMoveKnob" class="touch-stick-knob"></div>
+      </div>
+
+      <div class="touch-right-cluster">
+        <div id="touchActionPad" class="touch-action-pad">
+          <button id="touchJetBtn" class="touch-btn touch-btn-jet" type="button">JET</button>
+          <button id="touchFragBtn" class="touch-btn" type="button">FRAG <small id="touchFragCount">3</small></button>
+          <button id="touchReloadBtn" class="touch-btn" type="button">RLD</button>
+          <button id="touchSwapBtn" class="touch-btn" type="button">SWAP</button>
+          <button id="touchMeleeBtn" class="touch-btn" type="button">MELEE</button>
+        </div>
+
+        <div id="touchAimPad" class="touch-stick touch-stick-aim">
+          <span class="touch-fire-ring" aria-hidden="true"></span>
+          <span class="touch-stick-label">AIM / FIRE</span>
+          <div id="touchAimKnob" class="touch-stick-knob"></div>
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- TAB SCOREBOARD -->
@@ -485,22 +514,24 @@
         </div>
       </div>
       <div id="matchHighlights" class="match-highlights hidden"></div>
-      <table>
-        <thead>
-          <tr>
-            <th>#</th>
-            <th>Trooper</th>
-            <th id="thTierOrTeam" class="hidden">Team / Tier</th>
-            <th>Kills</th>
-            <th>Deaths</th>
-            <th>Assists</th>
-            <th>Streak</th>
-            <th>Damage</th>
-            <th>Score</th>
-          </tr>
-        </thead>
-        <tbody id="scoreboardBody"></tbody>
-      </table>
+      <div class="scoreboard-table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Trooper</th>
+              <th id="thTierOrTeam" class="hidden">Team / Tier</th>
+              <th>Kills</th>
+              <th>Deaths</th>
+              <th>Assists</th>
+              <th>Streak</th>
+              <th>Damage</th>
+              <th>Score</th>
+            </tr>
+          </thead>
+          <tbody id="scoreboardBody"></tbody>
+        </table>
+      </div>
       <div id="gameoverActions" class="gameover-actions hidden">
         <span id="guestWaitingRestart" class="guest-restart-note hidden">Waiting for host to restart or return to lobby…</span>
         <button id="playAgainBtn" class="primary">Play Again</button>

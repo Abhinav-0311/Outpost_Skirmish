@@ -950,11 +950,16 @@ export class GameRenderer {
   }
 
   _drawMinimap(ctx, snapshot, map, localPlayerId) {
-    const compact = this.viewW <= 680;
-    const mw = compact ? 116 : 176;
+    const hasTouch =
+      !document.documentElement.classList.contains('touch-off') &&
+      (document.documentElement.classList.contains('has-touch') ||
+        window.matchMedia('(pointer: coarse)').matches);
+    const isPortraitCompact = this.viewW <= 680;
+    const avoidTouchZone = hasTouch || this.viewH <= 540;
+    const mw = isPortraitCompact ? 104 : avoidTouchZone ? 122 : 176;
     const mh = Math.round((map.height / map.width) * mw);
-    const mx = compact ? 12 : this.viewW - mw - 18;
-    const my = compact ? 148 : this.viewH - mh - 18;
+    const mx = isPortraitCompact ? 10 : avoidTouchZone ? 14 : this.viewW - mw - 18;
+    const my = isPortraitCompact ? 116 : avoidTouchZone ? 72 : this.viewH - mh - 18;
 
     ctx.save();
     ctx.translate(mx, my);

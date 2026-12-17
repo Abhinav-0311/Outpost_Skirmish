@@ -41,6 +41,15 @@ const state = {
   killFeed: [],
   bannerTimer: 0,
   lastFrameTime: performance.now(),
+  lastPointerType: window.matchMedia('(pointer: coarse)').matches ? 'touch' : 'mouse',
+  touchInput: {
+    moveX: 0,
+    moveY: 0,
+    aimAngle: 0,
+    aimEngaged: false,
+    fire: false,
+    jetHold: false,
+  },
 };
 
 const MODE_LABELS = {
@@ -114,7 +123,9 @@ function initAppearance() {
   const applyTheme = (mode) => {
     const isDark = mode === 'dark' || (mode === 'system' && media.matches);
     document.documentElement.dataset.theme = isDark ? 'dark' : 'light';
-    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', isDark ? '#0B0B0C' : '#F4EFE6');
+    document.querySelectorAll('meta[name="theme-color"]').forEach((m) => {
+      m.setAttribute('content', isDark ? '#0B0B0C' : '#F4EFE6');
+    });
   };
   applyTheme(pref);
 
@@ -726,11 +737,14 @@ function updateHUD(snap) {
     $('hudAltWrap').classList.toggle('hidden', snap.mode === MODES.ARMS_RACE);
     $('hudAltWeapon').textContent = me.otherWeaponId ? (WEAPONS[me.otherWeaponId]?.shortName || '-') : '-';
     $('hudGrenades').textContent = String(me.grenades);
+    if ($('touchFragCount')) $('touchFragCount').textContent = String(me.grenades);
+    if ($('touchSwapBtn')) $('touchSwapBtn').classList.toggle('hidden', snap.mode === MODES.ARMS_RACE);
 
     if (me.jetpacking) sound.playJetpackTick();
 
     if (me.dead && snap.status === 'playing') {
       document.body.classList.add('dead-state');
+      resetTouchControls();
       const noLives = snap.mode === MODES.COOP && snap.teamLives <= 0;
       const maxRespawn =
         snap.mode === MODES.FRAG_RACE || snap.mode === MODES.ARMS_RACE
@@ -770,6 +784,7 @@ function updateHUD(snap) {
 
   if (snap.status === 'gameover') {
     document.body.classList.remove('dead-state');
+    resetTouchControls();
     $('respawnBanner').classList.add('hidden');
     recordMatchOutcome(snap);
   }
@@ -901,22 +916,40 @@ function computeAimAngle() {
   const snap = state.snapshot;
   const me = snap?.troopers?.find((t) => t.id === state.playerId);
   if (!me) return 0;
+  if (state.lastPointerType === 'touch') {
+    if (state.touchInput.aimEngaged) return state.touchInput.aimAngle;
+    return me.facing >= 0 ? 0 : Math.PI;
+  }
   const worldMouseX = state.mouseScreen.x + renderer.camX;
   const worldMouseY = state.mouseScreen.y + renderer.camY;
   return Math.atan2(worldMouseY - (me.y + PLAYER_EYE_OFFSET_Y), worldMouseX - me.x);
 }
 
+function resetTouchControls() {
+  state.touchInput.moveX = 0;
+  state.touchInput.moveY = 0;
+  state.touchInput.aimEngaged = false;
+  state.touchInput.fire = false;
+  state.touchInput.jetHold = false;
+  $('touchMovePad')?.classList.remove('is-active');
+  $('touchAimPad')?.classList.remove('is-active', 'is-firing');
+  $('touchJetBtn')?.classList.remove('is-active');
+  if ($('touchMoveKnob')) $('touchMoveKnob').style.transform = 'translate3d(0px, 0px, 0px)';
+  if ($('touchAimKnob')) $('touchAimKnob').style.transform = 'translate3d(0px, 0px, 0px)';
+}
+
 setInterval(() => {
   if (!state.inMatch || !state.snapshot || state.snapshot.status !== 'playing') return;
+  const t = state.touchInput;
   send({
     type: 'input',
     input: {
-      left: state.keys.has('KeyA') || state.keys.has('ArrowLeft'),
-      right: state.keys.has('KeyD') || state.keys.has('ArrowRight'),
-      up: state.keys.has('KeyW') || state.keys.has('ArrowUp'),
-      down: state.keys.has('KeyS') || state.keys.has('ArrowDown'),
-      jump: state.keys.has('Space'),
-      shoot: state.mouseDown || state.pendingShoot,
+      left: state.keys.has('KeyA') || state.keys.has('ArrowLeft') || t.moveX < -0.25,
+      right: state.keys.has('KeyD') || state.keys.has('ArrowRight') || t.moveX > 0.25,
+      up: state.keys.has('KeyW') || state.keys.has('ArrowUp') || t.moveY < -0.35 || t.jetHold,
+      down: state.keys.has('KeyS') || state.keys.has('ArrowDown') || t.moveY > 0.48,
+      jump: state.keys.has('Space') || t.moveY < -0.35 || t.jetHold,
+      shoot: state.mouseDown || state.pendingShoot || t.fire,
       aimAngle: computeAimAngle(),
       reload: state.pendingReload || state.keys.has('KeyR'),
       throwGrenade: state.pendingGrenade,
@@ -943,6 +976,18 @@ function frame(now) {
   }
 
   if (state.inMatch && state.snapshot) {
+    if (state.lastPointerType === 'touch') {
+      const me = state.snapshot.troopers?.find((tr) => tr.id === state.playerId);
+      if (me && !me.dead) {
+        const ang = state.touchInput.aimEngaged
+          ? state.touchInput.aimAngle
+          : me.facing >= 0
+          ? 0
+          : Math.PI;
+        state.mouseScreen.x = me.x - renderer.camX + Math.cos(ang) * 145;
+        state.mouseScreen.y = me.y + PLAYER_EYE_OFFSET_Y - renderer.camY + Math.sin(ang) * 145;
+      }
+    }
     renderer.render(
       state.snapshot,
       state.playerId,
@@ -989,14 +1034,31 @@ window.addEventListener('keyup', (e) => {
   }
 });
 
-canvas.addEventListener('mousemove', (e) => {
+window.addEventListener(
+  'pointerdown',
+  (e) => {
+    if (e.pointerType === 'touch') {
+      document.documentElement.classList.add('has-touch');
+      state.lastPointerType = 'touch';
+    } else if (e.pointerType === 'mouse') {
+      state.lastPointerType = 'mouse';
+    }
+  },
+  { passive: true }
+);
+
+canvas.addEventListener('pointermove', (e) => {
+  if (e.pointerType === 'touch') return;
+  state.lastPointerType = 'mouse';
   state.mouseScreen.x = e.clientX;
   state.mouseScreen.y = e.clientY;
 });
 
-canvas.addEventListener('mousedown', (e) => {
+canvas.addEventListener('pointerdown', (e) => {
+  if (e.pointerType === 'touch') return;
   sound.unlock();
   if (!state.inMatch) return;
+  state.lastPointerType = 'mouse';
   if (e.button === 0) {
     state.mouseDown = true;
     state.pendingShoot = true;
@@ -1004,11 +1066,165 @@ canvas.addEventListener('mousedown', (e) => {
   if (e.button === 2) state.pendingGrenade = true;
 });
 
-window.addEventListener('mouseup', (e) => {
+window.addEventListener('pointerup', (e) => {
+  if (e.pointerType === 'touch') return;
   if (e.button === 0) state.mouseDown = false;
 });
 
+window.addEventListener('blur', () => {
+  state.keys.clear();
+  state.mouseDown = false;
+  resetTouchControls();
+});
+
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+function bindVirtualStick(padEl, knobEl, onUpdate, onRelease) {
+  if (!padEl || !knobEl) return;
+  let activePointerId = null;
+
+  const updateFromPointer = (e) => {
+    const rect = padEl.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const maxRadius = Math.max(24, rect.width * 0.36);
+    const dx = e.clientX - cx;
+    const dy = e.clientY - cy;
+    const dist = Math.hypot(dx, dy);
+    const clamped = Math.min(maxRadius, dist);
+    const angle = Math.atan2(dy, dx);
+    const kx = Math.cos(angle) * clamped;
+    const ky = Math.sin(angle) * clamped;
+    knobEl.style.transform = `translate3d(${kx.toFixed(1)}px, ${ky.toFixed(1)}px, 0px)`;
+    onUpdate(kx / maxRadius, ky / maxRadius, clamped / maxRadius, angle);
+  };
+
+  padEl.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    sound.unlock();
+    document.documentElement.classList.add('has-touch');
+    state.lastPointerType = 'touch';
+    if (activePointerId !== null) return;
+    activePointerId = e.pointerId;
+    padEl.setPointerCapture?.(e.pointerId);
+    padEl.classList.add('is-active');
+    updateFromPointer(e);
+  });
+
+  padEl.addEventListener('pointermove', (e) => {
+    if (e.pointerId !== activePointerId) return;
+    e.preventDefault();
+    updateFromPointer(e);
+  });
+
+  const release = (e) => {
+    if (e.pointerId !== activePointerId) return;
+    activePointerId = null;
+    padEl.classList.remove('is-active', 'is-firing');
+    knobEl.style.transform = 'translate3d(0px, 0px, 0px)';
+    onRelease();
+  };
+
+  padEl.addEventListener('pointerup', release);
+  padEl.addEventListener('pointercancel', release);
+}
+
+function initTouchControls() {
+  bindVirtualStick(
+    $('touchMovePad'),
+    $('touchMoveKnob'),
+    (nx, ny) => {
+      state.touchInput.moveX = nx;
+      state.touchInput.moveY = ny;
+    },
+    () => {
+      state.touchInput.moveX = 0;
+      state.touchInput.moveY = 0;
+    }
+  );
+
+  bindVirtualStick(
+    $('touchAimPad'),
+    $('touchAimKnob'),
+    (_nx, _ny, ratio, angle) => {
+      if (ratio > 0.14) {
+        state.touchInput.aimAngle = angle;
+        state.touchInput.aimEngaged = true;
+      }
+      const firing = ratio >= 0.38;
+      state.touchInput.fire = firing;
+      $('touchAimPad')?.classList.toggle('is-firing', firing);
+    },
+    () => {
+      state.touchInput.fire = false;
+    }
+  );
+
+  const jetBtn = $('touchJetBtn');
+  if (jetBtn) {
+    let jetPointerId = null;
+    jetBtn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      sound.unlock();
+      state.lastPointerType = 'touch';
+      jetPointerId = e.pointerId;
+      jetBtn.setPointerCapture?.(e.pointerId);
+      jetBtn.classList.add('is-active');
+      state.touchInput.jetHold = true;
+    });
+    const endJet = (e) => {
+      if (e.pointerId !== jetPointerId) return;
+      jetPointerId = null;
+      jetBtn.classList.remove('is-active');
+      state.touchInput.jetHold = false;
+    };
+    jetBtn.addEventListener('pointerup', endJet);
+    jetBtn.addEventListener('pointercancel', endJet);
+  }
+
+  const tapActions = [
+    ['touchFragBtn', () => { state.pendingGrenade = true; }],
+    ['touchReloadBtn', () => { state.pendingReload = true; }],
+    ['touchSwapBtn', () => { state.pendingSwitch = true; }],
+    ['touchMeleeBtn', () => { state.pendingMelee = true; }],
+  ];
+  for (const [id, fn] of tapActions) {
+    const btn = $(id);
+    if (!btn) continue;
+    btn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      sound.unlock();
+      state.lastPointerType = 'touch';
+      fn();
+    });
+  }
+
+  const syncPadBtn = () => {
+    const btn = $('touchToggleBtn');
+    if (!btn) return;
+    const isCoarse = window.matchMedia('(hover: none) and (pointer: coarse)').matches;
+    const isOff = document.documentElement.classList.contains('touch-off');
+    const isOn = !isOff && (isCoarse || document.documentElement.classList.contains('has-touch'));
+    btn.textContent = isOn ? 'PAD: ON' : 'PAD: OFF';
+  };
+  syncPadBtn();
+  $('touchToggleBtn')?.addEventListener('click', () => {
+    const isCoarse = window.matchMedia('(hover: none) and (pointer: coarse)').matches;
+    const isOff = document.documentElement.classList.contains('touch-off');
+    const currentlyShown = !isOff && (isCoarse || document.documentElement.classList.contains('has-touch'));
+    if (currentlyShown) {
+      document.documentElement.classList.remove('has-touch');
+      document.documentElement.classList.add('touch-off');
+      state.lastPointerType = 'mouse';
+      resetTouchControls();
+    } else {
+      document.documentElement.classList.remove('touch-off');
+      document.documentElement.classList.add('has-touch');
+      state.lastPointerType = 'touch';
+    }
+    syncPadBtn();
+  });
+}
 
 // UI Controls
 const savedPlayerName = localStorage.getItem('skirmish_name') || '';
@@ -1196,7 +1412,15 @@ $('resetCareerBtn').addEventListener('click', () => {
 });
 
 initAppearance();
+initTouchControls();
 renderCareerStats();
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    state.keys.clear();
+    state.mouseDown = false;
+    resetTouchControls();
+  }
+});
 connectWS();
 setInterval(() => {
   if (state.connected) {

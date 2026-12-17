@@ -3,9 +3,11 @@
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const DEFAULT_ICE_SERVERS = [
+  { urls: 'stun:stun.cloudflare.com:3478' },
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
 ];
+const TRYSTERO_NOSTR_URL = 'https://esm.sh/trystero@0.21.0/nostr';
 const TRYSTERO_MQTT_URL = 'https://esm.sh/trystero@0.21.0/mqtt';
 
 function randomId(prefix = 'p') {
@@ -105,7 +107,7 @@ export class P2PTransport {
     this.gameRoomClass = options.gameRoomClass || null;
     this.tickRate = options.tickRate || 30;
     this.snapshotRate = options.snapshotRate || 15;
-    this.joinTimeoutMs = options.joinTimeoutMs || 8000;
+    this.joinTimeoutMs = options.joinTimeoutMs || 15000;
 
     this.listeners = { status: [], message: [] };
     this.playerId = randomId('p');
@@ -120,6 +122,7 @@ export class P2PTransport {
     this.remoteHostPeerId = null;
     this.simTimer = null;
     this.joinTimer = null;
+    this.joinRetryTimer = null;
     this.tickCounter = 0;
   }
 
@@ -133,8 +136,13 @@ export class P2PTransport {
 
   async _ensureDeps() {
     if (!this.joinRoomFn) {
-      const mod = await import(TRYSTERO_MQTT_URL);
-      this.joinRoomFn = mod.joinRoom;
+      try {
+        const mod = await import(TRYSTERO_NOSTR_URL);
+        this.joinRoomFn = mod.joinRoom;
+      } catch {
+        const mod = await import(TRYSTERO_MQTT_URL);
+        this.joinRoomFn = mod.joinRoom;
+      }
     }
     if (!this.gameRoomClass) {
       const mod = await import('/server/GameRoom.js');
@@ -161,6 +169,10 @@ export class P2PTransport {
     if (this.joinTimer) {
       clearTimeout(this.joinTimer);
       this.joinTimer = null;
+    }
+    if (this.joinRetryTimer) {
+      clearInterval(this.joinRetryTimer);
+      this.joinRetryTimer = null;
     }
     if (notifyGuests && this.role === 'host' && this.sendPkt && this.hostPeers.size > 0) {
       for (const peerId of this.hostPeers.keys()) {
@@ -264,6 +276,12 @@ export class P2PTransport {
     const [sendPkt, onPkt] = room.makeAction('pkt');
     this.sendPkt = sendPkt;
 
+    room.onPeerJoin((peerId) => {
+      try {
+        sendPkt({ type: 'host_ready', code }, peerId);
+      } catch {}
+    });
+
     room.onPeerLeave((peerId) => {
       const info = this.hostPeers.get(peerId);
       if (!info || !this.hostRoom) return;
@@ -351,7 +369,9 @@ export class P2PTransport {
   }
 
   async _joinGuestRoom(msg) {
-    const code = String(msg.code || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const rawCode = String(msg.code || '').trim();
+    const urlMatch = rawCode.match(/room=([A-Za-z0-9]+)/i);
+    const code = (urlMatch ? urlMatch[1] : rawCode).toUpperCase().replace(/[^A-Z0-9]/g, '');
     if (!code) {
       this._emit('message', { type: 'error', message: 'Enter a valid room code.' });
       return;
@@ -382,35 +402,70 @@ export class P2PTransport {
     this.sendPkt = sendPkt;
 
     let joined = false;
+    let sawPeer = false;
+    const stopJoinTimers = () => {
+      if (this.joinTimer) {
+        clearTimeout(this.joinTimer);
+        this.joinTimer = null;
+      }
+      if (this.joinRetryTimer) {
+        clearInterval(this.joinRetryTimer);
+        this.joinRetryTimer = null;
+      }
+    };
+
     this.joinTimer = setTimeout(() => {
       if (joined) return;
+      stopJoinTimers();
       this._cleanupRoom(false);
       this._emit('status', 'online');
       this._emit('message', {
         type: 'error',
-        message: `Room ${code} not found or host is offline.`,
+        message: sawPeer
+          ? `Found room ${code}, but direct P2P WebRTC was blocked by your network/NAT. Try same Wi-Fi or the WebSocket server.`
+          : `Room ${code} not found or host is offline (check code & internet).`,
       });
     }, this.joinTimeoutMs);
 
     const sendHello = (peerId) => {
       if (joined) return;
-      sendPkt({ type: 'join_room', name: guestName }, peerId);
+      try {
+        sendPkt({ type: 'join_room', name: guestName }, peerId);
+      } catch {}
+    };
+
+    const getConnectedPeerIds = () => {
+      if (typeof room.getPeers !== 'function') return [];
+      const existingPeers = room.getPeers();
+      return Array.isArray(existingPeers)
+        ? existingPeers
+        : Object.keys(existingPeers || {});
     };
 
     room.onPeerJoin((peerId) => {
+      sawPeer = true;
       sendHello(peerId);
     });
 
-    if (typeof room.getPeers === 'function') {
-      const existingPeers = room.getPeers();
-      const peerIds = Array.isArray(existingPeers)
-        ? existingPeers
-        : Object.keys(existingPeers || {});
-      for (const peerId of peerIds) sendHello(peerId);
+    for (const peerId of getConnectedPeerIds()) {
+      sawPeer = true;
+      sendHello(peerId);
     }
+
+    // Retry handshake periodically across connected peers in case initial DataChannel open races onPkt
+    this.joinRetryTimer = setInterval(() => {
+      if (joined) {
+        stopJoinTimers();
+        return;
+      }
+      const peerIds = getConnectedPeerIds();
+      if (peerIds.length > 0) sawPeer = true;
+      for (const peerId of peerIds) sendHello(peerId);
+    }, 1200);
 
     room.onPeerLeave((peerId) => {
       if (this.remoteHostPeerId && peerId === this.remoteHostPeerId) {
+        stopJoinTimers();
         this._cleanupRoom(false);
         this._emit('message', {
           type: 'room_expired',
@@ -421,12 +476,14 @@ export class P2PTransport {
 
     onPkt((pkt, peerId) => {
       if (!pkt || typeof pkt !== 'object') return;
+      if (pkt.type === 'host_ready' && !joined) {
+        sawPeer = true;
+        sendHello(peerId);
+        return;
+      }
       if (pkt.type === 'room_joined') {
         joined = true;
-        if (this.joinTimer) {
-          clearTimeout(this.joinTimer);
-          this.joinTimer = null;
-        }
+        stopJoinTimers();
         this.remoteHostPeerId = peerId;
         this.playerId = pkt.playerId;
         this._emit('status', 'online');
@@ -435,6 +492,7 @@ export class P2PTransport {
       }
       if (pkt.type === 'error' && !joined) {
         joined = true;
+        stopJoinTimers();
         this._cleanupRoom(false);
         this._emit('status', 'online');
         this._emit('message', pkt);

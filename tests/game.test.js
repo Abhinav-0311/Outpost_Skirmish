@@ -1,9 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import crypto from 'node:crypto';
 import { GameRoom, COOP_TARGET_WAVES } from '../server/GameRoom.js';
 import { createGameServer } from '../server.js';
+import { P2PTransport } from '../public/js/transport.js';
+import { buildPagesDist } from '../scripts/build-pages.mjs';
 import {
   MODES,
   SCORE_RULES,
@@ -540,6 +545,143 @@ test('Invite-only rooms stay hidden from public list while server guardrails enf
     assert.equal(expired.type, 'room_expired');
   } finally {
     for (const s of sockets) s.destroy();
+    await srv.close();
+  }
+});
+
+test('P2PTransport runs GameRoom in host browser, syncs guest over signaling, and handles host leave', async () => {
+  const channels = new Map(); // roomId -> Map<peerId, { joinCb, leaveCb, pktCb }>
+  let nextPeerIdx = 1;
+
+  function makeMockJoinRoom() {
+    const myPeerId = `peer_${nextPeerIdx++}`;
+    return (_config, roomId) => {
+      if (!channels.has(roomId)) channels.set(roomId, new Map());
+      const peers = channels.get(roomId);
+      const entry = { joinCb: null, leaveCb: null, pktCb: null };
+      peers.set(myPeerId, entry);
+
+      queueMicrotask(() => {
+        for (const [otherId, other] of peers.entries()) {
+          if (otherId === myPeerId) continue;
+          other.joinCb?.(myPeerId);
+          entry.joinCb?.(otherId);
+        }
+      });
+
+      return {
+        makeAction() {
+          const send = (data, targetPeerId) => {
+            const targets = targetPeerId ? [targetPeerId] : [...peers.keys()].filter((id) => id !== myPeerId);
+            for (const tid of targets) {
+              const target = peers.get(tid);
+              if (target?.pktCb) queueMicrotask(() => target.pktCb(structuredClone(data), myPeerId));
+            }
+          };
+          const on = (cb) => { entry.pktCb = cb; };
+          return [send, on];
+        },
+        onPeerJoin(cb) { entry.joinCb = cb; },
+        onPeerLeave(cb) { entry.leaveCb = cb; },
+        getPeers() { return [...peers.keys()].filter((id) => id !== myPeerId); },
+        leave() {
+          peers.delete(myPeerId);
+          for (const other of peers.values()) {
+            queueMicrotask(() => other.leaveCb?.(myPeerId));
+          }
+        },
+      };
+    };
+  }
+
+  const hostMsgs = [];
+  const guestMsgs = [];
+  const waitMsg = (arr, type) =>
+    new Promise((resolve, reject) => {
+      const deadline = Date.now() + 2000;
+      const poll = () => {
+        const idx = arr.findIndex((m) => m.type === type);
+        if (idx !== -1) return resolve(arr.splice(idx, 1)[0]);
+        if (Date.now() > deadline) return reject(new Error(`Timed out waiting for ${type}`));
+        setTimeout(poll, 10);
+      };
+      poll();
+    });
+
+  const host = new P2PTransport({ joinRoomFn: makeMockJoinRoom(), gameRoomClass: GameRoom });
+  const guest = new P2PTransport({ joinRoomFn: makeMockJoinRoom(), gameRoomClass: GameRoom });
+  host.on('message', (m) => hostMsgs.push(m));
+  guest.on('message', (m) => guestMsgs.push(m));
+
+  try {
+    host.connect();
+    guest.connect();
+    await waitMsg(hostMsgs, 'welcome');
+    await waitMsg(guestMsgs, 'welcome');
+
+    host.send({ type: 'create_room', name: 'P2PHost', mode: 'deathmatch', mapId: 'outpost_alpha' });
+    const hJoined = await waitMsg(hostMsgs, 'room_joined');
+    const code = hJoined.lobby.code;
+    assert.equal(code.length, 5);
+
+    guest.send({ type: 'join_room', code, name: 'P2PGuest' });
+    const gJoined = await waitMsg(guestMsgs, 'room_joined');
+    assert.equal(gJoined.lobby.players.length, 2);
+
+    host.send({ type: 'start_match' });
+    const hStart = await waitMsg(hostMsgs, 'match_started');
+    const gStart = await waitMsg(guestMsgs, 'match_started');
+    assert.equal(hStart.code, code);
+    assert.equal(gStart.code, code);
+
+    const gSnap1 = await waitMsg(guestMsgs, 'snapshot');
+    assert.equal(gSnap1.compact, true);
+
+    guest.send({ type: 'ping', t: 424242 });
+    const pong = await waitMsg(guestMsgs, 'pong');
+    assert.equal(pong.t, 424242);
+
+    guest.send({ type: 'input', input: { right: true, shoot: false, aimAngle: 0 } });
+    await new Promise((r) => setTimeout(r, 90));
+    const gSnap2 = await waitMsg(guestMsgs, 'snapshot');
+    assert.ok(Array.isArray(gSnap2.troopers) && gSnap2.troopers.length >= 2);
+
+    host.close();
+    const expired = await waitMsg(guestMsgs, 'room_expired');
+    assert.equal(expired.type, 'room_expired');
+  } finally {
+    host.close();
+    guest.close();
+  }
+});
+
+test('Cloudflare Pages build generates static dist bundle and server serves net-config & GameRoom safely', async () => {
+  const tmpOut = fs.mkdtempSync(path.join(os.tmpdir(), 'outpost-pages-'));
+  try {
+    buildPagesDist(tmpOut);
+    assert.equal(fs.existsSync(path.join(tmpOut, 'index.html')), true);
+    assert.equal(fs.existsSync(path.join(tmpOut, 'shared', 'constants.js')), true);
+    assert.equal(fs.existsSync(path.join(tmpOut, 'server', 'GameRoom.js')), true);
+    assert.equal(fs.existsSync(path.join(tmpOut, 'js', 'transport.js')), true);
+    assert.match(fs.readFileSync(path.join(tmpOut, 'net-config.js'), 'utf8'), /transport:\s*'p2p'/);
+  } finally {
+    fs.rmSync(tmpOut, { recursive: true, force: true });
+  }
+
+  const srv = createGameServer();
+  await new Promise((resolve) => srv.httpServer.listen(0, '127.0.0.1', resolve));
+  const { port } = srv.httpServer.address();
+  try {
+    const netCfg = await fetch(`http://127.0.0.1:${port}/net-config.js`);
+    assert.equal(netCfg.status, 200);
+    assert.match(await netCfg.text(), /transport:\s*'ws'/);
+
+    const gameRoomRes = await fetch(`http://127.0.0.1:${port}/server/GameRoom.js`);
+    assert.equal(gameRoomRes.status, 200);
+
+    const blockedRes = await fetch(`http://127.0.0.1:${port}/server/wsServer.js`);
+    assert.equal(blockedRes.status, 404);
+  } finally {
     await srv.close();
   }
 });

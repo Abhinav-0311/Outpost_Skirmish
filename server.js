@@ -68,8 +68,19 @@ export function createGameServer(options = {}) {
       return;
     }
 
+    if (pathname === '/net-config.js') {
+      res.writeHead(200, {
+        'Content-Type': 'application/javascript; charset=utf-8',
+        'Cache-Control': 'no-store',
+      });
+      res.end("window.OUTPOST_NET = { transport: 'ws' };\n");
+      return;
+    }
+
     let filePath;
-    if (pathname.startsWith('/shared/')) {
+    if (pathname === '/server/GameRoom.js') {
+      filePath = path.join(__dirname, 'server', 'GameRoom.js');
+    } else if (pathname.startsWith('/shared/')) {
       const rel = path.normalize(pathname.slice('/shared/'.length));
       filePath = path.join(sharedDir, rel);
       if (!filePath.startsWith(sharedDir)) {

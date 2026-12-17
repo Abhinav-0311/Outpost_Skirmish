@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "start": "node server.js",
+    "build": "node scripts/build-pages.mjs",
     "test": "node --test tests/game.test.js"
   }
 }

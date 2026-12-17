@@ -8,6 +8,7 @@ import {
 import { WEAPONS } from '/shared/weapons.js';
 import { GameRenderer } from './renderer.js';
 import { SoundEngine } from './audio.js';
+import { createTransport } from './transport.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -16,7 +17,7 @@ const renderer = new GameRenderer(canvas);
 const sound = new SoundEngine();
 
 const state = {
-  ws: null,
+  transport: null,
   connected: false,
   playerId: null,
   sessionToken: null,
@@ -147,7 +148,7 @@ function setConnectionState(mode) {
     pill.classList.remove('conn-online', 'conn-connecting', 'conn-offline');
     if (mode === 'online') {
       pill.classList.add('conn-online');
-      pill.textContent = 'Online';
+      pill.textContent = state.transport?.mode === 'p2p' ? 'P2P Ready' : 'Online';
     } else if (mode === 'connecting') {
       pill.classList.add('conn-connecting');
       pill.textContent = 'Connecting…';
@@ -178,163 +179,151 @@ function showCenterBanner(text, duration = 2.4) {
 }
 
 function send(obj) {
-  if (state.ws && state.ws.readyState === WebSocket.OPEN) {
-    state.ws.send(JSON.stringify(obj));
+  if (state.transport) {
+    state.transport.send(obj);
   }
 }
 
-function connectWS() {
-  setConnectionState(state.ws ? 'offline' : 'connecting');
-  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const ws = new WebSocket(`${proto}//${location.host}`);
-  state.ws = ws;
-
-  ws.addEventListener('open', () => {
-    setConnectionState('online');
-  });
-
-  ws.addEventListener('message', (event) => {
-    let msg;
-    try {
-      msg = JSON.parse(event.data);
-    } catch {
-      return;
+function handleServerMessage(msg) {
+  switch (msg.type) {
+    case 'welcome': {
+      const savedRoom = sessionStorage.getItem('skirmish_room');
+      const savedToken = sessionStorage.getItem('skirmish_token');
+      state.playerId = msg.playerId;
+      state.sessionToken = msg.token || null;
+      renderRoomList(msg.rooms || []);
+      if (state.transport?.mode === 'p2p') {
+        const pubField = $('createVisibilitySelect')?.closest('.field');
+        pubField?.classList.add('hidden');
+      }
+      if (savedRoom && savedToken && state.transport?.mode !== 'p2p') {
+        send({ type: 'rejoin_room', code: savedRoom, token: savedToken });
+      }
+      break;
     }
 
-    switch (msg.type) {
-      case 'welcome': {
-        const savedRoom = sessionStorage.getItem('skirmish_room');
-        const savedToken = sessionStorage.getItem('skirmish_token');
-        state.playerId = msg.playerId;
-        state.sessionToken = msg.token || null;
-        renderRoomList(msg.rooms || []);
-        if (savedRoom && savedToken) {
-          send({ type: 'rejoin_room', code: savedRoom, token: savedToken });
-        }
-        break;
+    case 'room_list':
+      renderRoomList(msg.rooms || []);
+      break;
+
+    case 'pong': {
+      const el = $('hudPingVal');
+      if (el && typeof msg.t === 'number') {
+        el.textContent = `${Math.max(1, Date.now() - msg.t)}ms`;
       }
+      break;
+    }
 
-      case 'room_list':
-        renderRoomList(msg.rooms || []);
-        break;
-
-      case 'pong': {
-        const el = $('hudPingVal');
-        if (el && typeof msg.t === 'number') {
-          el.textContent = `${Math.max(1, Date.now() - msg.t)}ms`;
-        }
-        break;
+    case 'room_joined':
+      state.playerId = msg.playerId;
+      if (msg.token) state.sessionToken = msg.token;
+      if (msg.lobby?.code && state.sessionToken) {
+        sessionStorage.setItem('skirmish_room', msg.lobby.code);
+        sessionStorage.setItem('skirmish_token', state.sessionToken);
       }
+      state.lobby = msg.lobby;
+      state.matchMeta = null;
+      state.inMatch = false;
+      showRoomLobby();
+      break;
 
-      case 'room_joined':
-        state.playerId = msg.playerId;
-        if (msg.token) state.sessionToken = msg.token;
-        if (msg.lobby?.code && state.sessionToken) {
-          sessionStorage.setItem('skirmish_room', msg.lobby.code);
-          sessionStorage.setItem('skirmish_token', state.sessionToken);
-        }
-        state.lobby = msg.lobby;
-        state.matchMeta = null;
+    case 'rejoin_failed':
+    case 'room_expired':
+      sessionStorage.removeItem('skirmish_room');
+      sessionStorage.removeItem('skirmish_token');
+      state.lobby = null;
+      state.snapshot = null;
+      state.matchMeta = null;
+      state.inMatch = false;
+      showHomeMenu();
+      if (msg.message) showError(msg.message);
+      break;
+
+    case 'lobby_state':
+      state.lobby = msg.lobby;
+      if (msg.lobby.status === 'lobby') {
         state.inMatch = false;
         showRoomLobby();
-        break;
-
-      case 'rejoin_failed':
-      case 'room_expired':
-        sessionStorage.removeItem('skirmish_room');
-        sessionStorage.removeItem('skirmish_token');
-        state.lobby = null;
-        state.snapshot = null;
-        state.matchMeta = null;
-        state.inMatch = false;
-        showHomeMenu();
-        if (msg.message) showError(msg.message);
-        break;
-
-      case 'lobby_state':
-        state.lobby = msg.lobby;
-        if (msg.lobby.status === 'lobby') {
-          state.inMatch = false;
-          showRoomLobby();
-        }
-        break;
-
-      case 'left_room':
-        sessionStorage.removeItem('skirmish_room');
-        sessionStorage.removeItem('skirmish_token');
-        state.lobby = null;
-        state.snapshot = null;
-        state.inMatch = false;
-        state.deathInfo = null;
-        state.scoreboardPinned = false;
-        state.tabHeld = false;
-        document.body.classList.remove('dead-state');
-        renderer.ctx.clearRect(0, 0, renderer.viewW, renderer.viewH);
-        showHomeMenu();
-        renderRoomList(msg.rooms || []);
-        break;
-
-      case 'match_started': {
-        state.inMatch = true;
-        state.deathInfo = null;
-        state.careerRecorded = false;
-        state.scoreboardPinned = false;
-        state.tabHeld = false;
-        state.killFeed = [];
-        state.matchMeta = {
-          code: msg.code || state.lobby?.code || '',
-          hostId: msg.hostId || state.lobby?.hostId || null,
-          mode: msg.mode,
-          mapId: msg.mapId || state.lobby?.mapId || 'outpost',
-          targetKills: msg.targetKills ?? state.lobby?.targetKills ?? 15,
-          targetWaves: msg.targetWaves ?? 5,
-          roster: msg.roster || {},
-          pickups: (msg.pickups || []).map((p) => ({ ...p })),
-          crates: (msg.crates || []).map((c) => ({ ...c })),
-        };
-        document.body.classList.remove('dead-state');
-        $('killFeed').innerHTML = '';
-        $('menuOverlay').classList.add('hidden');
-        $('hudOverlay').classList.remove('hidden');
-        $('scoreboardModal').classList.add('hidden');
-        $('gameoverActions').classList.add('hidden');
-        document.body.classList.add('playing');
-        const banners = {
-          [MODES.COOP]: 'CO-OP SURVIVAL — HOLD THE OUTPOST',
-          [MODES.FRAG_RACE]: 'FRAG RACE — FIRST TO 30 KILLS',
-          [MODES.ARMS_RACE]: 'ARMS RACE — CLIMB ALL 6 WEAPONS',
-          [MODES.TEAM_2V2]: '2v2 SQUADS — ALPHA VS BRAVO',
-          [MODES.TEAM_3V3]: '3v3 SQUADS — ALPHA VS BRAVO',
-          [MODES.DEATHMATCH]: 'DEATHMATCH — FIGHT',
-        };
-        showCenterBanner(banners[msg.mode] || 'FIGHT!', 2.6);
-        break;
       }
+      break;
 
-      case 'snapshot':
-        handleSnapshot(msg);
-        break;
+    case 'left_room':
+      sessionStorage.removeItem('skirmish_room');
+      sessionStorage.removeItem('skirmish_token');
+      state.lobby = null;
+      state.snapshot = null;
+      state.inMatch = false;
+      state.deathInfo = null;
+      state.scoreboardPinned = false;
+      state.tabHeld = false;
+      document.body.classList.remove('dead-state');
+      renderer.ctx.clearRect(0, 0, renderer.viewW, renderer.viewH);
+      showHomeMenu();
+      renderRoomList(msg.rooms || []);
+      break;
 
-      case 'error':
-        showError(msg.message);
-        break;
+    case 'match_started': {
+      state.inMatch = true;
+      state.deathInfo = null;
+      state.careerRecorded = false;
+      state.scoreboardPinned = false;
+      state.tabHeld = false;
+      state.killFeed = [];
+      state.matchMeta = {
+        code: msg.code || state.lobby?.code || '',
+        hostId: msg.hostId || state.lobby?.hostId || null,
+        mode: msg.mode,
+        mapId: msg.mapId || state.lobby?.mapId || 'outpost_alpha',
+        targetKills: msg.targetKills ?? state.lobby?.targetKills ?? 15,
+        targetWaves: msg.targetWaves ?? 5,
+        roster: msg.roster || {},
+        pickups: (msg.pickups || []).map((p) => ({ ...p })),
+        crates: (msg.crates || []).map((c) => ({ ...c })),
+      };
+      document.body.classList.remove('dead-state');
+      $('killFeed').innerHTML = '';
+      $('menuOverlay').classList.add('hidden');
+      $('hudOverlay').classList.remove('hidden');
+      $('scoreboardModal').classList.add('hidden');
+      $('gameoverActions').classList.add('hidden');
+      document.body.classList.add('playing');
+      const banners = {
+        [MODES.COOP]: 'CO-OP SURVIVAL — HOLD THE OUTPOST',
+        [MODES.FRAG_RACE]: 'FRAG RACE — FIRST TO 30 KILLS',
+        [MODES.ARMS_RACE]: 'ARMS RACE — CLIMB ALL 6 WEAPONS',
+        [MODES.TEAM_2V2]: '2v2 SQUADS — ALPHA VS BRAVO',
+        [MODES.TEAM_3V3]: '3v3 SQUADS — ALPHA VS BRAVO',
+        [MODES.DEATHMATCH]: 'DEATHMATCH — FIGHT',
+      };
+      showCenterBanner(banners[msg.mode] || 'FIGHT!', 2.6);
+      break;
     }
-  });
 
-  ws.addEventListener('close', () => {
-    setConnectionState('offline');
-    setTimeout(() => {
-      if (!state.ws || state.ws.readyState === WebSocket.CLOSED) {
-        connectWS();
-      }
-    }, 1500);
-  });
+    case 'snapshot':
+      handleSnapshot(msg);
+      break;
+
+    case 'error':
+      showError(msg.message);
+      break;
+  }
+}
+
+function connectTransport() {
+  const transport = createTransport();
+  state.transport = transport;
+  transport.on('status', (mode) => setConnectionState(mode));
+  transport.on('message', (msg) => handleServerMessage(msg));
+  transport.connect();
 }
 
 function renderRoomList(rooms) {
   const container = $('activeRoomsList');
   if (!rooms.length) {
-    container.innerHTML = '<div class="empty-rooms">No public rooms listed right now. Create a room or join via invite link.</div>';
+    container.innerHTML =
+      state.transport?.mode === 'p2p'
+        ? '<div class="empty-rooms">Serverless P2P mode: create a room and share your Invite Link or Room Code directly.</div>'
+        : '<div class="empty-rooms">No public rooms listed right now. Create a room or join via invite link.</div>';
     return;
   }
   container.innerHTML = '';
@@ -432,6 +421,8 @@ function showRoomLobby() {
   $('lobbyTargetKillsSelect').value = String(lobby.targetKills);
   $('lobbyBotsSelect').value = String(lobby.botCount);
   if ($('lobbyVisibilitySelect')) {
+    const isP2P = state.transport?.mode === 'p2p';
+    $('lobbyVisibilitySelect').closest('.field')?.classList.toggle('hidden', isP2P);
     $('lobbyVisibilitySelect').value = lobby.isPublic ? 'public' : 'private';
     $('lobbyVisibilitySelect').disabled = !isHost;
   }
@@ -1313,9 +1304,14 @@ $('leaveRoomBtn').addEventListener('click', () => send({ type: 'leave_room' }));
 $('hudLeaveBtn').addEventListener('click', () => send({ type: 'leave_room' }));
 $('exitMatchBtn').addEventListener('click', () => send({ type: 'leave_room' }));
 
+function buildInviteUrl(code) {
+  const extra = urlParams.get('transport') ? `&transport=${encodeURIComponent(urlParams.get('transport'))}` : '';
+  return `${location.origin}/?room=${code}${extra}`;
+}
+
 $('copyCodeBtn').addEventListener('click', async () => {
   if (!state.lobby) return;
-  const text = `${location.origin}/?room=${state.lobby.code}`;
+  const text = buildInviteUrl(state.lobby.code);
   try {
     await navigator.clipboard.writeText(state.lobby.code);
     $('copyCodeBtn').textContent = 'Copied!';
@@ -1327,7 +1323,7 @@ $('copyCodeBtn').addEventListener('click', async () => {
 
 $('copyLinkBtn').addEventListener('click', async () => {
   if (!state.lobby) return;
-  const url = `${location.origin}/?room=${state.lobby.code}`;
+  const url = buildInviteUrl(state.lobby.code);
   try {
     await navigator.clipboard.writeText(url);
     $('copyLinkBtn').textContent = 'Link Copied!';
@@ -1421,7 +1417,7 @@ document.addEventListener('visibilitychange', () => {
     resetTouchControls();
   }
 });
-connectWS();
+connectTransport();
 setInterval(() => {
   if (state.connected) {
     send({ type: 'ping', t: Date.now() });

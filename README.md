@@ -42,7 +42,19 @@ Run tests:
 npm test
 ```
 
-## Deploy on Render (Free Tier)
+## Deploy on Cloudflare Pages (Serverless WebRTC P2P — $0, Unlimited Egress)
+
+Build a static bundle that runs `GameRoom.js` inside the host's browser over WebRTC DataChannels (via Trystero MQTT signaling):
+
+- **Framework preset**: None
+- **Build command**: `npm run build`
+- **Build output directory**: `dist`
+
+`npm run build` outputs static assets (`public/`), `shared/`, `server/GameRoom.js`, and `net-config.js` (`transport: 'p2p'`) into `dist/`.
+
+*(You can also test P2P mode locally against `npm start` by appending `?transport=p2p` to the URL.)*
+
+## Deploy on Render (Free WebSocket Tier)
 
 This repository includes [render.yaml](render.yaml) preconfigured for:
 
